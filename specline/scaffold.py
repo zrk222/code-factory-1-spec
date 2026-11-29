@@ -34,7 +34,8 @@ def new_feature(root: Path, name: str) -> tuple[Path, Path]:
     if spec.exists():
         raise FileExistsError(spec)
     spec.parent.mkdir(parents=True, exist_ok=True); plan.parent.mkdir(parents=True, exist_ok=True)
-    t = templates_dir()
-    spec.write_text(read_text(t/"SPEC_TEMPLATE.md").replace("{name}", name), encoding="utf-8")
-    plan.write_text(read_text(t/"PLAN_TEMPLATE.md").replace("{name}", name), encoding="utf-8")
+    local = root/"templates"
+    def t(n): return local/n if (local/n).exists() else templates_dir()/n
+    spec.write_text(read_text(t("SPEC_TEMPLATE.md")).replace("{name}", name), encoding="utf-8")
+    plan.write_text(read_text(t("PLAN_TEMPLATE.md")).replace("{name}", name), encoding="utf-8")
     return spec, plan

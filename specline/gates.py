@@ -120,23 +120,25 @@ def spec_gate_current(root: Path, feature: str) -> bool:
     return any(pattern.search(line) for line in read_text(progress).splitlines())
 
 
-def _reusable_approval(root: Path, feature: str, approver: str, strict: bool) -> dict | None:
-    """The current approval, if it already binds exactly these inputs; re-sealing would only churn the seal."""
+def _reusable_approval(root: Path, feature: str, approver: str | None, strict: bool) -> dict | None:
+    """The current approval, if it already binds exactly these inputs; re-sealing would only churn the seal.
+    No approver named (approver=None) reuses whoever approved these inputs; a different named approver reseals."""
     try:
         existing = read_receipt(receipt_path(root, feature))
     except SystemExit:
         return None
     if not existing or existing.get("schema") != "specline.plan-approval.v2":
         return None
-    if existing.get("approver") != approver or existing.get("strict") != strict:
+    if (approver is not None and existing.get("approver") != approver) or existing.get("strict") != strict:
         return None
     identity = plan_identity(root, feature)
     return existing if all(existing.get(key) == value for key, value in identity.items()) else None
 
 
-def gate(root: Path, phase: str, feature: str, approver: str = "human", strict: bool = True,
+def gate(root: Path, phase: str, feature: str, approver: str | None = "human", strict: bool = True,
          reissue: bool = False) -> dict:
     root = Path(root)
+    named, approver = approver, approver or "human"
     receipt_path(root, feature)
     spec = root/"specs"/f"{feature}.md"
     if phase == "spec":
@@ -156,7 +158,7 @@ def gate(root: Path, phase: str, feature: str, approver: str = "human", strict: 
         if errsS or errsP:
             raise SystemExit("plan gate FAILED:\n" + "\n".join(errsS + errsP))
         sha = hashlib.sha256(spec.read_bytes()).hexdigest()[:16]
-        reusable = None if reissue else _reusable_approval(root, feature, approver, strict)
+        reusable = None if reissue else _reusable_approval(root, feature, named, strict)
         if reusable:
             return {"gate": "plan", "tasks": len(tasks), "sha": sha, "approval_seal": reusable["seal"],
                     "reused": True}

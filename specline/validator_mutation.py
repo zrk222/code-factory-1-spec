@@ -144,7 +144,9 @@ def verify_validators(path: Path) -> ValidatorMutationReport:
                 failures.append("deletion mutant survived strict")
             if not inversion_killed:
                 failures.append("inversion mutant survived strict")
-            evidence = f"{phrase.strip()} :: " + "; ".join(failures)
+            evidence = (f"{phrase.strip()} :: " + "; ".join(failures)
+                        + " (the requirement's terms are also declared elsewhere, often under SHOULD; "
+                          "keep requirement literals out of other sections)")
         results.append(RequirementMutation(index, line, phrase, passed, evidence))
 
     return ValidatorMutationReport(results)
