@@ -115,7 +115,7 @@ def _task_records(root: Path, feature: str, identity: dict, plan: str) -> tuple[
         records[task["id"]] = record["seal"]
         for name, value in record["candidate"].items():
             if value is None:
-                raise SystemExit("E_ACCEPTANCE_SOURCE: declared task file is missing")
+                raise SystemExit(f"E_ACCEPTANCE_SOURCE: task {task['id']} declared file is missing: {name}")
             sources[contained_path(root, name).relative_to(root).as_posix()] = value
     return records, sources
 
@@ -152,7 +152,7 @@ def _workflow(root, feature, contract_path, observations_path, obligations, sour
             verifier, root, contract_path, observations_path
         )
     except (ValueError, OSError, TypeError, KeyError) as exc:
-        raise SystemExit("E_ACCEPTANCE_WORKFLOW: invalid or unavailable workflow evidence") from exc
+        raise SystemExit(f"E_ACCEPTANCE_WORKFLOW: invalid or unavailable workflow evidence: {exc}") from exc
     if receipt["state"] != "PASS":
         raise SystemExit("E_ACCEPTANCE_WORKFLOW: workflow evidence is incomplete or changed")
     links = _links(root, feature, contract, observations, obligations, records)
@@ -322,4 +322,6 @@ def draft_evidence(root: Path, feature: str, profile: str = "local-python") -> d
             "next": ["set every applicability row (a false row needs review_evidence of kind review)",
                      "run each check, then set status, reason, execution_identity, observed_at and artifacts",
                      "set observations.contract_sha256 to the SHA-256 of the final contract file",
-                     "save both without .draft and run `specline evidence " + feature + "`"]}
+                     "save both without .draft and run `specline evidence " + feature + "`",
+                     "if it fails, `factory audit workflows --root . --contract .factory/workflow-audit-contract.json "
+                     "--observations .factory/workflow-audit-observations.json` explains each failing row"]}

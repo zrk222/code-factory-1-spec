@@ -84,6 +84,8 @@ _VAGUE_TERMS = {
     "user-friendly", "intuitive", "seamless", "robust", "scalable",
     "flexible", "simply", "just",
 }
+# One pass decides whether any vague term occurs; the ordered per-term loop then picks the same first hit.
+_ANY_VAGUE = re.compile(r"\b(?:" + "|".join(map(re.escape, sorted(_VAGUE_TERMS, key=len, reverse=True))) + r")\b")
 
 _DEICTIC = re.compile(r"\b(it|this|that|those|these|them|the thing|stuff)\b", re.I)
 
@@ -203,7 +205,7 @@ def _check_requirement_completeness(text, rep):
                     f"no concrete outcome verb (return/reject/store/emit/…). "
                     f"'shall support/handle X' is not testable: {body!r}", lineno)
         prose = re.sub(r"`[^`]*`", " ", low)  # quoted literals are exact values, not vague prose
-        for vt in sorted(_VAGUE_TERMS):
+        for vt in (sorted(_VAGUE_TERMS) if _ANY_VAGUE.search(prose) else ()):
             if re.search(rf"\b{re.escape(vt)}\b", prose):
                 rep.add("S_VAGUE_TERM", "BLOCK",
                         f"vague term {vt!r} — the coder must guess its meaning. State the exact "

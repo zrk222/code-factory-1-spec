@@ -56,10 +56,20 @@ hash-sealed, and receipt-audited, so the discipline holds at 2am too.
 ## Quickstart (5 minutes, no API keys)
 
 ```bash
-pip install -e ".[dev]"
+pip install -e ".[dev]"            # from a clone; `python -m specline` works too
 specline init                      # constitution + six-file context system
 specline new refunds               # spec + plan skeletons
-# ... you + your agent fill the spec (worked example: examples/refund-portal/) ...
+# ... you + your agent fill specs/refunds.md and plans/refunds.md (worked example: examples/refund-portal/) ...
+specline next refunds              # where the feature stands and the one command to run; repeat until done
+```
+
+`specline next` walks the shortest path that passes every gate: `gate plan` (it reruns the spec lints),
+then `loop next` / `loop done` per task, then evidence. When SpecLine's part is done it names
+`gate code`, the HSF `handoff` and `forge new <feature>` for ForgeLine. Add `--json` to drive it from a script.
+
+Every command `next` can print, in order:
+
+```bash
 specline validate refunds          # EARS/Gherkin/leak lint — ambiguity dies here
 specline strict refunds            # the ambiguity checks the gates enforce
 specline verify-validators refunds # mutate requirements; catch hollow validators

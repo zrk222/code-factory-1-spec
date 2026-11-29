@@ -67,6 +67,10 @@ def _lint_plan(path: Path, text: str) -> tuple[list[dict], list[str]]:
         errors.append("E_NO_TASKS: no parseable task lines (format: - [ ] T1 | slice=x | files=a,b | verify=`cmd` | text)")
     if not re.search(r"(?m)^\s*Architect verdict:\s*PASS\s*$", text):
         errors.append("E_NO_VERDICT: plan lacks a line that reads exactly 'Architect verdict: PASS'")
+    for n, line in enumerate(text.splitlines(), 1):
+        if re.match(r"- \[( |x)\] ", line.strip()) and not TASK.match(line.strip()):
+            errors.append(f"E_TASK_UNPARSED: line {n} looks like a task but does not match "
+                          "- [ ] T1 | slice=x | files=a,b | verify=`cmd` | text")
     ids = [t["id"] for t in tasks]
     if len(ids) != len(set(ids)):
         errors.append("E_DUP_TASK_ID")

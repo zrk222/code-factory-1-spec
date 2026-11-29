@@ -30,8 +30,9 @@ def validate_spec(path: Path) -> list[str]:
     fence_langs = re.findall(r"```(\w+)", must)
     if any(lang != "gherkin" for lang in fence_langs):
         errors.append("E_IMPL_LEAK: implementation code fence inside MUST section (belongs in plan)")
-    if re.search(r"## MUST.*?\b(def |class |function\(|=>)", must, re.S):
-        errors.append("E_IMPL_LEAK: code-level detail in MUST section")
+    if leak := re.search(r"## MUST.*?\b(def |class |function\(|=>)", must, re.S):
+        line = must.count("\n", 0, leak.start(1)) + 1
+        errors.append(f"E_IMPL_LEAK: code-level detail in MUST section (line {line}: {leak.group(1).strip()!r})")
     if "Status: approved" in text and errors:
         errors.append("E_APPROVED_BUT_INVALID: spec marked approved while failing lint")
     return errors

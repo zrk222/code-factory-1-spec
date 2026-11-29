@@ -87,6 +87,9 @@ def optimize_prd(path: Path) -> PRDScore:
     reqs = _requirements(lines)
     acceptance = [line for line in lines if re.search(r"\b(given|when|then|acceptance|assert|expected)\b", line.lower())]
     ambiguities = _ambiguous_hits(text)
+    from .strict_lint import _PLACEHOLDER
+    placeholders = [m.group(0) for line in text.splitlines() if not line.lstrip().startswith("<!--")
+                    for m in _PLACEHOLDER.finditer(line)]
     checks = [
         ("outcome", bool(_count_terms(text, USER_TERMS)), "Name the target user and the outcome they need."),
         ("requirements", len(reqs) >= 2, "Add at least two explicit shall/must/Gherkin requirements."),
@@ -95,6 +98,7 @@ def optimize_prd(path: Path) -> PRDScore:
         ("scope", _count_terms(text, SCOPE_TERMS) >= 1, "Add non-goals so agents know what not to build."),
         ("risk", _count_terms(text, RISK_TERMS) >= 1, "Add a risk/failure/rollback section before coding."),
         ("ambiguity", len(ambiguities) == 0, "Replace vague terms with measurable thresholds."),
+        ("placeholders", not placeholders, "Replace every template placeholder (<...>, TODO, TBD) with real content."),
     ]
     passed_checks = sum(1 for _, ok, _ in checks if ok)
     score = round((passed_checks / len(checks)) * 100)
@@ -111,7 +115,7 @@ def optimize_prd(path: Path) -> PRDScore:
         path=str(path),
         score=score,
         grade=_grade(score),
-        passed=score >= 80 and not ambiguities,
+        passed=score >= 80 and not ambiguities and not placeholders,
         findings=findings,
         recommendations=recommendations,
         requirement_count=len(reqs),

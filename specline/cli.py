@@ -4,7 +4,7 @@ tasks -> gate plan -> loop next/done ... -> gate code -> handoff -> status
 """
 from __future__ import annotations
 from .paths import read_text
-import argparse, json, sys
+import argparse, json, shlex, sys
 from pathlib import Path
 
 
@@ -26,6 +26,20 @@ def _run_evidence(args):
                   export_acceptance_envelope(root, args.feature, args.contract, args.observations))
     print(json.dumps(result, indent=2, ensure_ascii=False))
 
+def _report(a, payload: dict, lines: list[str], failure: str | None, ok: str):
+    """--json keeps stdout one JSON document (lines go in `findings`, the verdict to stderr)."""
+    if a.json:
+        print(json.dumps(payload | {"findings": lines}, indent=2))
+        if failure:
+            raise SystemExit(failure.strip())
+        return
+    for line in lines:
+        print(line)
+    if failure:
+        raise SystemExit(failure)
+    print(ok)
+
+
 def _hint(filename: str | None) -> str:
     name = str(filename or "").replace("\\", "/")
     if "/specs/" in f"/{name}" or "/plans/" in f"/{name}":
@@ -45,6 +59,9 @@ def main(argv=None):
         raise SystemExit(f"E_EXISTS: {exc.filename or exc} already exists; edit it or choose another feature name") from None
     except IsADirectoryError as exc:
         raise SystemExit(f"E_NOT_A_FILE: {exc.filename or exc}") from None
+    except BrokenPipeError:  # `specline ... | head` closed stdout early
+        sys.stderr.close()
+        raise SystemExit(1) from None
 
 
 def _main(argv=None):
@@ -83,8 +100,9 @@ def _main(argv=None):
 
     s = sub.add_parser("audit", help="post-code drift audit (invented params / scope escape / stubs)")
     s.add_argument("feature"); s.add_argument("--root", default=".")
-    s.add_argument("--files", nargs="+", required=True, help="changed files to audit")
-    s.add_argument("--slice", default=None, help="authorized slice prefix")
+    s.add_argument("--files", nargs="+", default=None, help="changed files to audit (default: the plan's task files)")
+    s.add_argument("--slice", default=None,
+                   help="authorized slice prefix (default with no --files: the plan's slice when all tasks share one)")
     s.add_argument("--base-commit", default=None,
                    help="full 40-character Git commit used to limit parameter checks to changed lines")
     s.add_argument("--json", action="store_true", help="emit machine-readable attribution")
@@ -97,7 +115,9 @@ def _main(argv=None):
 
     s = sub.add_parser("gate", help="record a human gate signoff (spec|plan|code)")
     s.add_argument("phase", choices=["spec", "plan", "code"]); s.add_argument("feature")
-    s.add_argument("--approver", default="human"); s.add_argument("--root", default=".")
+    s.add_argument("--approver", default=None,
+                   help="who signs off (default: keep the current approver, else 'human')")
+    s.add_argument("--root", default=".")
     s.add_argument("--reissue", action="store_true", help="plan: seal a new approval even if the current one matches")
 
     s = sub.add_parser("loop", help="Ralph Wiggum loop: next | done")
@@ -156,37 +176,30 @@ def _main(argv=None):
         if errs: raise SystemExit("INVALID:\n" + "\n".join(errs))
         print("spec OK — next: specline strict " + a.feature)
     elif a.cmd == "strict":
+        from .spec_lint import validate_spec
         from .strict_lint import strict_validate
         spec_path = root/"specs"/f"{a.feature}.md"
         rep = strict_validate(spec_path)
-        if a.json:
-            print(json.dumps({"passed": rep.ok,
-                              "attribution": rep.attribution(read_text(spec_path)).to_dict()},
-                             indent=2))
-        for f in (rep.findings if a.warn else rep.blocks):
-            print(str(f))
-        if rep.blocks:
-            raise SystemExit(f"\nSTRICT FAILED: {len(rep.blocks)} blocking ambiguity(ies) — "
-                             f"the coder would guess these. Fix before gating.")
-        print(f"STRICT OK — spec is unambiguous ({len(rep.warns)} warns). "
-              f"next: specline gate spec {a.feature}")
+        lint = validate_spec(spec_path)  # the spec gate runs both; strict must not pass what the gate fails
+        blocking = len(rep.blocks) + len(lint)
+        _report(a, {"passed": rep.ok and not lint,
+                    "attribution": rep.attribution(read_text(spec_path)).to_dict()},
+                lint + [str(f) for f in (rep.findings if a.warn else rep.blocks)],
+                blocking and f"\nSTRICT FAILED: {blocking} blocking problem(s) — "
+                             f"the coder would guess these. Fix before gating.",
+                f"STRICT OK — spec is unambiguous ({len(rep.warns)} warns). next: specline gate spec {a.feature}")
     elif a.cmd == "verify-validators":
         from .validator_mutation import verify_validators
         spec_path = root/"specs"/f"{a.feature}.md"
         rep = verify_validators(spec_path)
-        if a.json:
-            print(json.dumps({"passed": rep.ok,
-                              "attribution": rep.attribution().to_dict(),
-                              "findings": [str(f) for f in rep.blocks]},
-                             indent=2))
-        for f in rep.blocks:
-            print(str(f))
+        failure = None
         if rep.blocks and not rep.requirements and getattr(rep, "base_findings", None):
-            raise SystemExit("\nSTRICT FAILED FIRST: fix these before mutation can run "
-                             f"(`specline strict {a.feature}`).")
-        if rep.blocks:
-            raise SystemExit(f"\nVALIDATOR MUTATION FAILED: {len(rep.blocks)} hollow validator(s) detected.")
-        print(f"VALIDATORS OK - all {len(rep.requirements)} requirement mutation(s) were killed.")
+            failure = f"\nSTRICT FAILED FIRST: fix these before mutation can run (`specline strict {a.feature}`)."
+        elif rep.blocks:
+            failure = f"\nVALIDATOR MUTATION FAILED: {len(rep.blocks)} hollow validator(s) detected."
+        _report(a, {"passed": rep.ok, "attribution": rep.attribution().to_dict()},
+                [str(f) for f in rep.blocks], failure,
+                f"VALIDATORS OK - all {len(rep.requirements)} requirement mutation(s) were killed.")
     elif a.cmd == "challenge":
         from .validator_mutation import verify_validators
         rep = verify_validators(root / "specs" / f"{a.feature}.md")
@@ -209,6 +222,13 @@ def _main(argv=None):
             raise SystemExit(1)
     elif a.cmd == "audit":
         from .drift_audit import audit_code_against_spec, audit_report_lines, load_git_baselines
+        if a.files is None:
+            from .plan_lint import parse_tasks
+            tasks = parse_tasks(root / "plans" / f"{a.feature}.md")
+            slices = {t["slice"] for t in tasks}
+            a.files = list(dict.fromkeys(str(root / f) for t in tasks for f in t["files"]
+                                                    if not f.replace("\\", "/").startswith("tests/")))
+            a.slice = a.slice or (slices.pop() if len(slices) == 1 else None)
         code_files = [Path(f) for f in a.files]
         baseline_files = None
         if a.base_commit:
@@ -224,15 +244,10 @@ def _main(argv=None):
                                           baseline_files=baseline_files)
         except ValueError as exc:
             raise SystemExit(f"INVALID BASELINE OR SOURCE: {exc}") from exc
-        if a.json:
-            print(json.dumps({"passed": rep.ok,
-                              "attribution": rep.attribution(code_files).to_dict()},
-                             indent=2))
-        for line in audit_report_lines(rep):
-            print(line)
-        if rep.blocks:
-            raise SystemExit(f"\nAUDIT FAILED: {len(rep.blocks)} drift(s) detected.")
-        print(f"AUDIT OK — no drift ({len(rep.warns)} warns).")
+        _report(a, {"passed": rep.ok, "attribution": rep.attribution(code_files).to_dict()},
+                list(audit_report_lines(rep)),
+                rep.blocks and f"\nAUDIT FAILED: {len(rep.blocks)} drift(s) detected.",
+                f"AUDIT OK — no drift ({len(rep.warns)} warns).")
     elif a.cmd == "tasks":
         from .plan_lint import lint_plan
         tasks, errs = lint_plan(root/"plans"/f"{a.feature}.md")
@@ -241,11 +256,14 @@ def _main(argv=None):
     elif a.cmd == "next":
         from .next_step import next_step
         step = next_step(root, a.feature)
+        if step["next_argv"] and a.root != ".":
+            step["next_argv"] += ["--root", a.root]; step["next"] += " --root " + shlex.quote(a.root)
         if a.json:
             print(json.dumps(step))
         else:
             command = " ".join(step["next_argv"]) if step["next_argv"] else "nothing: feature is done"
-            print(f"state: {step['state']}\nnext:  {command}" + (f"\nwhy:   {step['blocker']}" if step["blocker"] else ""))
+            print(f"state: {step['state']}\nnext:  {command}" + (f"\nwhy:   {step['blocker']}" if step["blocker"] else "")
+                  + "".join(f"\nthen:  {line}" for line in step.get("then", [])))
     elif a.cmd == "gate":
         from .gates import gate
         print(json.dumps(gate(root, a.phase, a.feature, a.approver, reissue=a.reissue)))
@@ -273,7 +291,7 @@ def _main(argv=None):
         print(json.dumps(s, indent=2))
         if s["sessions"]:
             print(f"packet estimate: {s['packet_tokens']:,} tokens; modeled baseline: "
-                  f"{s['naive_tokens']:,}; modeled difference: {s['saved_pct']}%")
+                  f"{s['naive_tokens']:,}; modeled difference: {s['saved_pct']}%", file=sys.stderr)
     elif a.cmd == "optimize-prd":
         from .prd_optimizer import optimize_prd, render_prd_score
         rep = optimize_prd(_prd_path(root, a.path))

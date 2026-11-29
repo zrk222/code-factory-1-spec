@@ -13,7 +13,7 @@ def specfactor(root: Path) -> dict:
             for p in (root/d).rglob("*.*"):
                 try: code_lines += len(read_text(p).splitlines())
                 except Exception: pass
-    ratio = round((spec_lines + plan_lines) / code_lines, 2) if code_lines else float("inf")
+    ratio = round((spec_lines + plan_lines) / code_lines, 2) if code_lines else None
     if code_lines == 0: verdict = "no code yet"
     elif ratio < 0.5: verdict = "UNDER-SPECIFIED: sliding toward vibe coding — expect hallucinations"
     elif ratio <= 2.5: verdict = "Goldilocks zone"

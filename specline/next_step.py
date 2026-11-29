@@ -6,13 +6,17 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
+import shlex
 from pathlib import Path
 
 STATES = ("no_spec", "spec_invalid", "spec_ungated", "plan_ungated", "tasks_open", "evidence_missing", "done")
 
 
-def _state(state: str, argv: list[str] | None, blocker: str | None = None) -> dict:
-    return {"state": state, "next_argv": argv, "blocker": blocker}
+def _state(state: str, argv: list[str] | None, blocker: str | None = None, then: list[str] | None = None) -> dict:
+    out = {"state": state, "next_argv": argv, "next": shlex.join(argv) if argv else None, "blocker": blocker,
+           "human_gate": state in {"spec_ungated", "plan_ungated"}}
+    return {**out, "then": then} if then else out
 
 
 def _spec_errors(spec: Path) -> list[str]:
@@ -27,6 +31,28 @@ def _approval(root: Path, feature: str) -> tuple[dict | None, str | None]:
         return _approved_plan_snapshot(root, feature)[1], None
     except SystemExit as exc:
         return None, str(exc)
+
+
+def _tasks_step(root: Path, feature: str, open_tasks: list[str]) -> dict:
+    """A stale receipt on disk means the task was verified once and then edited: re-verify it, don't re-packet it."""
+    from .gates import read_receipt, receipt_path
+    first = open_tasks[0]
+    try:
+        stale = read_receipt(receipt_path(root, feature, first)) is not None
+    except SystemExit:
+        stale = True
+    if stale:
+        return _state("tasks_open", ["specline", "loop", "done", feature, first],
+                      f"{first} changed after verification: rerun its verify command; open: " + ", ".join(open_tasks))
+    return _state("tasks_open", ["specline", "loop", "next", feature], "open: " + ", ".join(open_tasks))
+
+
+def _done_step(root: Path, feature: str) -> dict:
+    """Done for SpecLine's loop; name the code gate, the HSF handoff and ForgeLine so the chain never dead-ends."""
+    progress = root / "context" / "PROGRESS.md"
+    gated = progress.exists() and re.search(rf"GATE code {re.escape(feature)} ", progress.read_text(encoding="utf-8"))
+    then = [] if gated else [f"specline gate code {feature}"]
+    return _state("done", None, then=then + [f"specline handoff {feature}", f"forge new {feature}"])
 
 
 def _open_tasks(root: Path, feature: str) -> list[str]:
@@ -47,6 +73,10 @@ def _evidence_state(root: Path, feature: str, approval: dict) -> dict | None:
     if current == approval["seal"]:
         return None
     contract = root / ".factory" / "workflow-audit-contract.json"
+    drafts = sorted(p.name for p in (root / ".factory").glob("workflow-audit-*.draft.json"))
+    if not contract.exists() and drafts:
+        return _state("evidence_missing", ["specline", "evidence", feature],
+                      f"fill .factory/{', .factory/'.join(drafts)} and save each without .draft first")
     if not contract.exists():
         return _state("evidence_missing", ["specline", "evidence", feature, "--init"],
                       "no acceptance contract: draft one, then fill it in")
@@ -73,5 +103,5 @@ def next_step(root: Path, feature: str) -> dict:
         return _state("plan_ungated", ["specline", "gate", "plan", feature], (lint or [problem])[0])
     open_tasks = _open_tasks(root, feature)
     if open_tasks:
-        return _state("tasks_open", ["specline", "loop", "next", feature], "open: " + ", ".join(open_tasks))
-    return _evidence_state(root, feature, approval) or _state("done", None)
+        return _tasks_step(root, feature, open_tasks)
+    return _evidence_state(root, feature, approval) or _done_step(root, feature)
