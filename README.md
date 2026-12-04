@@ -59,6 +59,7 @@ hash-sealed, and receipt-audited, so the discipline holds at 2am too.
 pip install -e ".[dev]"            # from a clone; `python -m specline` works too
 specline init                      # constitution + six-file context system
 specline new refunds               # spec + plan skeletons
+# To seed an editable draft, add --outcome "Help buyers see whether a refund is available".
 # ... you + your agent fill specs/refunds.md and plans/refunds.md (worked example: examples/refund-portal/) ...
 specline next refunds              # where the feature stands and the one command to run; repeat until done
 ```
