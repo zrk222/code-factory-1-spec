@@ -81,6 +81,7 @@ def _main(argv=None):
 
     s = sub.add_parser("new", help="create spec+plan skeleton for a feature")
     s.add_argument("feature"); s.add_argument("--root", default=".")
+    s.add_argument("--outcome", help="seed the editable specification with a requested outcome")
 
     s = sub.add_parser("validate", help="lint a spec (EARS/Gherkin/leaks)")
     s.add_argument("feature"); s.add_argument("--root", default=".")
@@ -168,7 +169,10 @@ def _main(argv=None):
         print("next: specline new <feature>")
     elif a.cmd == "new":
         from .scaffold import new_feature
-        spec, plan = new_feature(root, a.feature)
+        try:
+            spec, plan = new_feature(root, a.feature, outcome=a.outcome)
+        except ValueError as exc:
+            raise SystemExit(f"E_DRAFT_INPUT: {exc}") from None
         print(f"spec: {spec}\nplan: {plan}\nnext: fill the spec, then `specline validate {a.feature}`")
     elif a.cmd == "validate":
         from .spec_lint import validate_spec

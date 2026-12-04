@@ -7,11 +7,14 @@ from pathlib import Path
 
 EARS = re.compile(r"^\s*-\s+(The system shall|When\b|While\b|If\b|Where\b)", re.M)
 REQ_LINE = re.compile(r"^\s*-\s+\S", re.M)
+OUTCOME_PENDING_REVIEW = "Status: draft (outcome pending review)"
 
 
 def validate_spec(path: Path) -> list[str]:
     text = read_text(path)
     errors = []
+    if OUTCOME_PENDING_REVIEW in text.splitlines():
+        errors.append("E_OUTCOME_DRAFT: review the requested outcome and update the draft status")
     if "## MUST" not in text:
         errors.append("E_NO_MUST: missing '## MUST — Functional core' section")
     must = text.split("## SHOULD")[0]

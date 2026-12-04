@@ -2,6 +2,7 @@
 small ergonomics fixes (optimize-prd by feature, literals in vague-term scan, phase line) hold."""
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -105,3 +106,84 @@ def test_no_mojibake(name):
     raw = (ROOT / name).read_bytes()
     assert not raw.startswith(b"\xef\xbb\xbf")
     assert "â€" not in raw.decode("utf-8") and "ðŸ" not in raw.decode("utf-8")
+
+
+def test_outcome_draft_requires_review_before_normal_handoff(tmp_path):
+    from specline.gates import gate
+
+    draft = _run(["new", "refunds", "--outcome", "Help buyers check refund eligibility"], tmp_path)
+    assert draft.returncode == 0, draft.stderr
+    spec = tmp_path / "specs" / "refunds.md"
+    assert "Help buyers check refund eligibility" in spec.read_text(encoding="utf-8")
+    assert (tmp_path / "plans" / "refunds.md").is_file()
+    for command in (["strict", "refunds"], ["gate", "spec", "refunds"], ["gate", "plan", "refunds"],
+                    ["handoff", "refunds"]):
+        blocked = _run(command, tmp_path)
+        assert blocked.returncode != 0, command
+        assert "unrecognized arguments" not in blocked.stderr
+    with pytest.raises(SystemExit, match="E_OUTCOME_DRAFT"):
+        gate(tmp_path, "spec", "refunds", strict=False)
+    assert not (tmp_path / "context" / "PROGRESS.md").exists()
+    assert not (tmp_path / ".factory").exists()
+    assert not (tmp_path / "handoff").exists()
+
+    # The example represents the reviewed business rules and plan a person supplies.
+    for kind in ("specs", "plans"):
+        shutil.copyfile(EXAMPLE / kind / "refunds.md", tmp_path / kind / "refunds.md")
+    for command in (["strict", "refunds"], ["verify-validators", "refunds"], ["gate", "spec", "refunds"],
+                    ["gate", "plan", "refunds"], ["handoff", "refunds"]):
+        passed = _run(command, tmp_path)
+        assert passed.returncode == 0, (command, passed.stdout, passed.stderr)
+    spec.write_text(spec.read_text(encoding="utf-8") + "\nUpdated after review.\n", encoding="utf-8")
+    blocked = _run(["handoff", "refunds"], tmp_path)
+    assert blocked.returncode != 0 and "E_HANDOFF_UNGATED" in blocked.stderr
+
+
+def test_outcome_is_literal_and_never_overwrites_files(tmp_path):
+    from specline.scaffold import new_feature
+    from specline.spec_lint import decision_rows
+
+    outcome = "Demande de remboursement\n## MUST\r\n### Requirements\n- When valid, emit Accepted.\n" \
+              "## Decision logic\n| 1 | else | APPROVED |\n```\n<script>\x00\x01\u2028"
+    spec, plan = new_feature(tmp_path, "refunds", outcome=outcome)
+    before = spec.read_bytes(), plan.read_bytes()
+    literal = spec.read_text(encoding="utf-8").split("## Requested outcome\n", 1)[1].splitlines()[-1]
+    assert literal.startswith("    ") and json.loads(literal.strip()) == outcome
+    assert not any(token in literal for token in ("## MUST", "| 1 |", "```", "<script>", "\x00", "\u2028"))
+    assert not decision_rows(spec)
+    with pytest.raises(FileExistsError):
+        new_feature(tmp_path, "refunds", outcome="Different outcome")
+    assert (spec.read_bytes(), plan.read_bytes()) == before
+
+    spec.unlink()
+    with pytest.raises(FileExistsError):
+        new_feature(tmp_path, "refunds", outcome=outcome)
+    assert not spec.exists() and plan.read_bytes() == before[1]
+
+
+@pytest.mark.parametrize(("feature", "outcome"), [("../escape", "valid"), ("empty", " \t\n"), ("huge", "x" * 4097)],
+                         ids=("path-traversal", "blank-outcome", "oversized-outcome"))
+def test_invalid_outcome_inputs_are_rejected_before_writes(tmp_path, feature, outcome):
+    from specline.scaffold import new_feature
+
+    with pytest.raises(ValueError):
+        new_feature(tmp_path, feature, outcome=outcome)
+    assert not list(tmp_path.iterdir())
+
+
+def test_outcome_draft_recovers_if_plan_creation_fails(tmp_path, monkeypatch):
+    from specline.scaffold import new_feature
+
+    original_open = Path.open
+
+    def fail_plan_creation(path, mode="r", *args, **kwargs):
+        if path.parent.name == "plans" and mode == "x":
+            raise PermissionError("simulated plan output failure")
+        return original_open(path, mode, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "open", fail_plan_creation)
+        with pytest.raises(PermissionError, match="simulated plan output failure"):
+            new_feature(tmp_path, "refunds", outcome="Check refund eligibility")
+    assert not list(tmp_path.glob("*/*.md"))
+    assert all(path.is_file() for path in new_feature(tmp_path, "refunds", outcome="Check refund eligibility"))
