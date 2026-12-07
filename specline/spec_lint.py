@@ -40,9 +40,10 @@ def validate_spec(path: Path) -> list[str]:
         errors.append("E_APPROVED_BUT_INVALID: spec marked approved while failing lint")
     return errors
 
-def decision_rows(path: Path) -> list[dict]:
+def decision_rows(path: Path, *, text: str | None = None) -> list[dict]:
     """Parse the 'Decision logic (factory candidates)' table -> rules."""
-    text = read_text(path)
+    if text is None:
+        text = read_text(path)
     if "## Decision logic" not in text:
         return []
     section = text.split("## Decision logic")[1]
@@ -52,3 +53,18 @@ def decision_rows(path: Path) -> list[dict]:
         if m:
             rows.append({"n": int(m.group(1)), "if": m.group(2), "then": m.group(3)})
     return rows
+
+
+def outline_examples(text: str):
+    """Yield a scenario title, its step offset and explicit Examples tables."""
+    fence = r"(?ms)^\x60{3}gherkin[ \t]*\n(.*?)^\x60{3}[ \t]*$"
+    outline = r"(?ms)^[ \t]*Scenario Outline:[ \t]*([^\n]+)\n(.*?)(?=^[ \t]*Scenario(?: Outline)?:|\Z)"
+    examples = r"(?m)^[ \t]*Examples:[^\n]*\n((?:[ \t]*\|[^\n]*\|[ \t]*(?:\n|$))*)"
+    for block in re.finditer(fence, text):
+        for scenario in re.finditer(outline, block[1]):
+            body = scenario[2]
+            tables = [[[cell.strip() for cell in row.strip()[1:-1].split("|")] for row in table.splitlines()]
+                      for table in re.findall(examples, body)]
+            step_line = 1 + text.count("\n", 0, block.start(1) + scenario.start(2))
+            steps = re.split(r"(?m)^[ \t]*Examples:", body, maxsplit=1)[0]
+            yield scenario[1].strip(), step_line, steps, tables

@@ -109,13 +109,13 @@ def _code_gate_missing(root: Path, feature: str) -> list[str]:
     return [task["id"] for task in tasks if not _completion(root, feature, task, refresh=True)]
 
 
-def spec_gate_current(root: Path, feature: str) -> bool:
-    """True when PROGRESS.md records a spec or plan gate for the spec bytes on disk now."""
+def spec_gate_current(root: Path, feature: str, *, snapshot: bytes | None = None) -> bool:
+    """Check the gate for the supplied specification snapshot or the current file."""
     spec = Path(root) / "specs" / f"{feature}.md"
     progress = Path(root) / "context" / "PROGRESS.md"
     if not spec.exists() or not progress.exists():
         return False
-    sha = hashlib.sha256(spec.read_bytes()).hexdigest()[:16]
+    sha = hashlib.sha256(spec.read_bytes() if snapshot is None else snapshot).hexdigest()[:16]
     pattern = re.compile(rf"GATE (?:spec|plan) {re.escape(feature)} .*\bsha={sha}\b")
     return any(pattern.search(line) for line in read_text(progress).splitlines())
 

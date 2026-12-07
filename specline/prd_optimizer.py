@@ -87,9 +87,8 @@ def optimize_prd(path: Path) -> PRDScore:
     reqs = _requirements(lines)
     acceptance = [line for line in lines if re.search(r"\b(given|when|then|acceptance|assert|expected)\b", line.lower())]
     ambiguities = _ambiguous_hits(text)
-    from .strict_lint import _PLACEHOLDER
-    placeholders = [m.group(0) for line in text.splitlines() if not line.lstrip().startswith("<!--")
-                    for m in _PLACEHOLDER.finditer(line)]
+    from .strict_lint import unfilled_placeholders
+    placeholders = list(unfilled_placeholders(text))
     checks = [
         ("outcome", bool(_count_terms(text, USER_TERMS)), "Name the target user and the outcome they need."),
         ("requirements", len(reqs) >= 2, "Add at least two explicit shall/must/Gherkin requirements."),

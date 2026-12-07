@@ -177,14 +177,45 @@ def _declaration_text(text: str) -> str:
     return re.sub(r"```gherkin.*?```", "", declarations, flags=re.S)
 
 
-def _check_placeholders(text, rep):
-    for lineno, ln in _lines_with_numbers(text):
-        if ln.lstrip().startswith("<!--"):
+def _complete_examples(table: list[list[str]]) -> bool:
+    header, *rows = table or [[]]
+    return bool(rows and all(header) and len(set(header)) == len(header)
+                and all(len(row) == len(header) and all(row) for row in rows))
+
+
+def _outline_bindings(text: str) -> dict[int, set[str]]:
+    if "Scenario Outline:" not in text:
+        return {}
+    from .spec_lint import outline_examples
+
+    bindings = {}
+    for _, start, steps, tables in outline_examples(text):
+        if not tables or not all(_complete_examples(table) for table in tables):
             continue
-        for m in _PLACEHOLDER.finditer(ln):
-            rep.add("S_PLACEHOLDER", "BLOCK",
-                    f"unfilled placeholder {m.group(0)!r} — the coder would invent this. "
-                    f"Replace with a concrete value.", lineno)
+        columns = set.intersection(*(set(table[0]) for table in tables))
+        for number, line in enumerate(steps.splitlines(), start):
+            if re.match(r"^[ \t]*(Given|When|Then|And|But)\b", line):
+                bindings[number] = columns
+    return bindings
+
+
+def unfilled_placeholders(text: str):
+    bindings = _outline_bindings(text)
+    for lineno, line in _lines_with_numbers(text):
+        if line.lstrip().startswith("<!--"):
+            continue
+        for match in _PLACEHOLDER.finditer(line):
+            literal = match.group(0)
+            if literal.startswith("<") and literal.endswith(">") and literal[1:-1] in bindings.get(lineno, ()):
+                continue
+            yield lineno, literal
+
+
+def _check_placeholders(text, rep):
+    for lineno, literal in unfilled_placeholders(text):
+        rep.add("S_PLACEHOLDER", "BLOCK",
+                f"unfilled placeholder {literal!r} — the coder would invent this. "
+                "Replace with a concrete value.", lineno)
 
 
 def _check_requirement_completeness(text, rep):
