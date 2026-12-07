@@ -129,6 +129,7 @@ def _main(argv=None):
     s = sub.add_parser("handoff", help="emit HSF workflow spec from decision table")
     s.add_argument("feature"); s.add_argument("--root", default=".")
     s.add_argument("--draft", action="store_true", help="emit even without a current spec gate")
+    s.add_argument("--goldens", action="store_true", help="export reviewed Scenario Outline examples as HSF golden cases")
 
     s = sub.add_parser("evidence", help="export current declared acceptance evidence for CF/ForgeLine")
     s.set_defaults(handler=_run_evidence)
@@ -280,8 +281,8 @@ def _main(argv=None):
             print(json.dumps(mark_done(root, a.feature, a.task_id, run_verify=not a.no_verify)))
     elif a.cmd == "handoff":
         from .handoff import handoff_to_hsf, next_steps
-        out = handoff_to_hsf(root, a.feature, draft=a.draft)
-        print(next_steps(out))
+        out = handoff_to_hsf(root, a.feature, draft=a.draft, goldens=a.goldens)
+        print(next_steps(out, goldens=a.goldens))
     elif a.cmd == "agent":
         from .adapters import wire_agent
         created = wire_agent(root, a.name)

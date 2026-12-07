@@ -8,13 +8,18 @@ when HSF is installed, a round-trip through `hsf.spec.loader.load_spec`.
 from __future__ import annotations
 
 import ast
+import json
+import math
+import os
 import re
 import tempfile
 from pathlib import Path
 
 import yaml
 
-from .spec_lint import decision_rows
+from .paths import decode_text
+from .plan_lint import contained_path
+from .spec_lint import decision_rows, outline_examples
 
 ELSE_WORDS = {"else", "otherwise", "*"}
 _KEYWORDS = {"and", "or", "not", "true", "false", "True", "False", "null", "None"}
@@ -126,32 +131,105 @@ def validate_with_hsf(text: str) -> str:
     return "validated"
 
 
-def _require_spec_gate(root: Path, feature: str) -> None:
+def _require_spec_gate(root: Path, feature: str, *, snapshot: bytes | None = None) -> None:
     from .gates import spec_gate_current
-    if not spec_gate_current(root, feature):
+    if not spec_gate_current(root, feature, snapshot=snapshot):
         raise HandoffError("E_HANDOFF_UNGATED", f"spec {feature!r} has no current spec gate; run "
                            f"`specline gate spec {feature}` (or pass --draft)")
 
 
-def handoff_to_hsf(root: Path, feature: str, owner: str = "specline", *, draft: bool = False) -> Path:
+def _example_fact(value: str, kind: str, field: str):
+    if kind == "string" and value:
+        return value
+    try:
+        parsed = json.loads(value)
+        if kind == "boolean" and type(parsed) is bool:
+            return parsed
+        if kind == "float" and type(parsed) in {int, float} and math.isfinite(parsed):
+            return parsed
+    except (ValueError, OverflowError):
+        pass
+    raise HandoffError("E_HANDOFF_EXAMPLE", f"example field {field!r} requires a {kind} value")
+
+
+def _reviewed_goldens(source: str, spec: dict) -> str:
+    fields = spec["steps"][0]["schema"]
+    statuses = set(spec["outputs"]["AuthResult"]["status"][5:-1].split(", "))
+    expected_fields = set(fields) | {"expected_status", "expected_reason"}
+    cases = []
+    expectations = {}
+    examples = ((title, table) for title, _, _, tables in outline_examples(source) for table in tables or [[]])
+    for title, table in examples:
+        head, *rows = table or [[]]
+        if set(head) != expected_fields or len(head) != len(fields) + 2 or not rows:
+            raise HandoffError("E_HANDOFF_EXAMPLE", "Examples must include every input fact, expected_status and expected_reason")
+        for cells in rows:
+            if len(cells) != len(head):
+                raise HandoffError("E_HANDOFF_EXAMPLE", "Examples row has the wrong number of values")
+            row = dict(zip(head, cells))
+            expected = {"status": row["expected_status"], "reason": row["expected_reason"]}
+            if expected["status"] not in statuses or not expected["reason"]:
+                raise HandoffError("E_HANDOFF_EXAMPLE", "Examples need a declared status and a reason")
+            facts = {field: _example_fact(row[field], schema["type"] if isinstance(schema, dict) else schema, field)
+                     for field, schema in fields.items()}
+            key = tuple(facts.values())
+            if expectations.setdefault(key, expected) != expected:
+                raise HandoffError("E_HANDOFF_EXAMPLE", "Identical input facts have conflicting expectations")
+            cases.append(json.dumps({"case_id": f"spec-{len(cases) + 1}", "input_text": title,
+                                     "extracted": facts, "expected": expected}))
+    if not cases:
+        raise HandoffError("E_HANDOFF_EXAMPLE", "Add a Scenario Outline with a reviewed Examples table")
+    return "\n".join(cases) + "\n"
+
+
+def _store_goldens(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=path.parent) as temporary:
+        staged = Path(temporary) / "cases.jsonl"
+        staged.write_text(content, encoding="utf-8", newline="\n")
+        try:
+            os.link(staged, path)
+        except FileExistsError:
+            if path.read_bytes() != staged.read_bytes():
+                raise HandoffError("E_HANDOFF_GOLDENS_EXIST", f"Keep reviewed cases at {path} or move them before exporting")
+
+
+def handoff_to_hsf(root: Path, feature: str, owner: str = "specline", *, draft: bool = False,
+                   goldens: bool = False) -> Path:
     root = Path(root)
-    rows = decision_rows(root / "specs" / f"{feature}.md")
+    source_path = contained_path(root, f"specs/{feature}.md")
+    if draft and goldens:
+        raise HandoffError("E_HANDOFF_UNGATED", "Golden cases require a reviewed, gated specification")
+    snapshot = source_path.read_bytes() if goldens else None
+    source = decode_text(snapshot)[0].removeprefix("\ufeff") if snapshot is not None else None
+    rows = decision_rows(source_path, text=source)
     if not rows:
         raise HandoffError("E_HANDOFF_NO_TABLE", "no decision table found in spec (## Decision logic section)")
     if not draft:
-        _require_spec_gate(root, feature)
+        _require_spec_gate(root, feature, snapshot=snapshot)
     spec = build_spec(rows, feature, owner)
     text = yaml.safe_dump(spec, sort_keys=False)
     status = validate_with_hsf(text)
-    out = root / "handoff" / f"{spec['workflow_spec']}.yaml"
-    out.parent.mkdir(exist_ok=True)
-    out.write_text(text, encoding="utf-8")
+    relative = f"handoff/{spec['workflow_spec']}.yaml"
+    out = contained_path(root, relative)
+    if goldens:
+        content = _reviewed_goldens(source, spec)
+        if source_path.read_bytes() != snapshot or status != "validated":
+            raise HandoffError("E_HANDOFF_EXAMPLE", "Install HSF and recheck the current reviewed specification")
+        golden = contained_path(root, f"goldens/{spec['workflow_spec']}/cases.jsonl")
+        _store_goldens(golden, content)
+    from .gates import atomic_text
+    atomic_text(out, text)
     handoff_to_hsf.last_status = status  # type: ignore[attr-defined]
-    return out
+    return root / relative
 
 
-def next_steps(out: Path) -> str:
+def next_steps(out: Path, *, goldens: bool = False) -> str:
     spec_id = out.stem
+    if goldens:
+        return (f"HSF spec: {out} (validated)\n"
+                f"Reviewed cases: goldens/{spec_id}/cases.jsonl\n"
+                f'next: hsf compile "{out}" --root "{out.parent.parent}" --challenge')
     return (f"HSF spec: {out} ({getattr(handoff_to_hsf, 'last_status', 'validated')})\n"
             f"next: write reviewed golden cases to goldens/{spec_id}/cases.jsonl, one JSON object per line:\n"
             '  {"case_id": "c00", "input_text": "...", "extracted": {<fields>}, '

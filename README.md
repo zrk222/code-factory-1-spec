@@ -193,6 +193,22 @@ is a lie until the blocks are resolved.
 Strict is **on by default** in `specline gate spec|plan`. Pass `strict=False` to the
 gate API only for legacy specs.
 
+### Run the reviewed acceptance cases
+
+Use a Gherkin Scenario Outline with an Examples table. Declare the decision inputs,
+expected_status, and expected_reason in every row. The refund example includes the
+exact boundary where an approval becomes a human review.
+
+```sh
+specline gate spec refunds
+specline handoff refunds --goldens
+hsf compile handoff/refunds_decisions.yaml --challenge
+```
+
+The handoff writes the decision specification and the HSF golden cases. Expected
+outcomes come from the reviewed Examples table. SpecLine refuses a stale gate or
+a conflicting golden file. The HSF challenge runs the cases against changed decisions.
+
 ### `specline verify-validators <feature>` - prove strict is not hollow
 
 Strict lint checks the original spec. Validator mutation checks the instrument:

@@ -6,7 +6,11 @@ from pathlib import Path
 
 def read_text_with_encoding(path) -> tuple[str, str]:
     """Read UTF-8, falling back to the locale for files older SpecLine wrote on Windows."""
-    data = Path(path).read_bytes()
+    return decode_text(Path(path).read_bytes())
+
+
+def decode_text(data: bytes) -> tuple[str, str]:
+    """Decode a captured file using the same policy as a direct read."""
     try:
         return io.TextIOWrapper(io.BytesIO(data), encoding="utf-8").read(), "utf-8"
     except UnicodeDecodeError:

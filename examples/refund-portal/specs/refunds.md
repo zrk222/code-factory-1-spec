@@ -29,6 +29,17 @@ Scenario: fallback
   Given a refund request matching no rule
   When the request is screened
   Then the system returns `Manual screen`
+
+Scenario Outline: screen a refund request
+  Given a request with <item_damaged>, <has_receipt>, and <amount>
+  When the request is screened
+  Then the decision returns <expected_status> with <expected_reason>
+
+  Examples:
+    | item_damaged | has_receipt | amount | expected_status | expected_reason |
+    | true | false | 40 | APPROVED | Damaged Item |
+    | false | true | 40 | APPROVED | Receipt Under Limit |
+    | false | true | 100 | HUMAN_REVIEW | Manual screen |
 ```
 
 ## SHOULD NOT — Implementation details
