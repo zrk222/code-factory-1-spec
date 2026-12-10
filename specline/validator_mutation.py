@@ -8,11 +8,21 @@ validator and the gate itself is hollow.
 from __future__ import annotations
 from .paths import read_text
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
+import os
 import re
 
 from .strict_lint import Finding, _requirement_lines, strict_validate_text
+
+_RE_BACKTICK = re.compile(r"`([^`]+)`")
+_RE_QUOTED = re.compile(r"(['\"])([^'\"]+)\1")
+_RE_DIGITS = re.compile(r"\b(\d+)\b")
+_RE_TRUE = re.compile(r"\btrue\b", re.I)
+_RE_FALSE = re.compile(r"\bfalse\b", re.I)
+_RE_SHALL_NOT = re.compile(r"\bshall\s+not\s+", re.I)
+_RE_SHALL = re.compile(r"\bshall\s+(?=[a-z])", re.I)
 
 
 _STRUCTURAL_ONLY_CODES = {"S_NO_REQS", "S_APPROVED_BUT_AMBIGUOUS"}
@@ -65,42 +75,51 @@ class ValidatorMutationReport:
         return Attribution("validator_mutation", len(units), sum(u.passed for u in units), units)
 
 
+def _remove_line_from(lines: list[str], trailing_newline: bool, line_number: int) -> str:
+    mutated = lines[: line_number - 1] + lines[line_number:]
+    return "\n".join(mutated) + ("\n" if trailing_newline else "")
+
+
+def _replace_line_from(
+    lines: list[str], trailing_newline: bool, line_number: int, replacement: str
+) -> str:
+    mutated = list(lines)
+    mutated[line_number - 1] = replacement
+    return "\n".join(mutated) + ("\n" if trailing_newline else "")
+
+
 def _remove_line(text: str, line_number: int) -> str:
-    lines = text.splitlines()
-    del lines[line_number - 1]
-    return "\n".join(lines) + ("\n" if text.endswith("\n") else "")
+    return _remove_line_from(text.splitlines(), text.endswith("\n"), line_number)
 
 
 def _replace_line(text: str, line_number: int, replacement: str) -> str:
-    lines = text.splitlines()
-    lines[line_number - 1] = replacement
-    return "\n".join(lines) + ("\n" if text.endswith("\n") else "")
+    return _replace_line_from(text.splitlines(), text.endswith("\n"), line_number, replacement)
 
 
 def _invert_requirement(line: str) -> str | None:
-    literal = re.search(r"`([^`]+)`", line)
+    literal = _RE_BACKTICK.search(line)
     if literal:
         value = literal.group(1)
         mutated = str(int(value) + 1) if value.isdigit() else f"{value}_MUTANT"
         return line.replace(f"`{value}`", f"`{mutated}`")
-    quoted = re.search(r"(['\"])([^'\"]+)\1", line)
+    quoted = _RE_QUOTED.search(line)
     if quoted:
         value = quoted.group(2)
         mutated = str(int(value) + 1) if value.isdigit() else f"{value}_MUTANT"
         quote = quoted.group(1)
         return line.replace(f"{quote}{value}{quote}", f"{quote}{mutated}{quote}")
-    match = re.search(r"\b(\d+)\b", line)
+    match = _RE_DIGITS.search(line)
     if match:
         value = str(int(match.group(1)) + 1)
         return line[:match.start(1)] + value + line[match.end(1):]
-    if re.search(r"\btrue\b", line, re.I):
-        return re.sub(r"\btrue\b", "false", line, count=1, flags=re.I)
-    if re.search(r"\bfalse\b", line, re.I):
-        return re.sub(r"\bfalse\b", "true", line, count=1, flags=re.I)
-    if re.search(r"\bshall\s+not\b", line, re.I):
-        return re.sub(r"\bshall\s+not\s+", "shall ", line, count=1, flags=re.I)
-    if re.search(r"\bshall\s+[a-z]", line, re.I):
-        return re.sub(r"\bshall\s+", "shall not ", line, count=1, flags=re.I)
+    if _RE_TRUE.search(line):
+        return _RE_TRUE.sub("false", line, count=1)
+    if _RE_FALSE.search(line):
+        return _RE_FALSE.sub("true", line, count=1)
+    if _RE_SHALL_NOT.search(line):
+        return _RE_SHALL_NOT.sub("shall ", line, count=1)
+    if _RE_SHALL.search(line):
+        return _RE_SHALL.sub("shall not ", line, count=1)
     return None
 
 
@@ -113,40 +132,66 @@ def _summarize(report) -> str:
     return ", ".join(codes[:3]) if codes else "no validator-specific block"
 
 
+def _evaluate_requirement_mutation(
+    lines: list[str], trailing_newline: bool, index: int, line: int, phrase: str
+) -> RequirementMutation:
+    deletion_report = strict_validate_text(_remove_line_from(lines, trailing_newline, line))
+    deletion_killed = _killed_by_validator(deletion_report)
+
+    inverted = _invert_requirement(phrase)
+    inversion_killed = True
+    inversion_summary = "not invertible"
+    if inverted is not None:
+        inversion_report = strict_validate_text(
+            _replace_line_from(lines, trailing_newline, line, inverted)
+        )
+        inversion_killed = _killed_by_validator(inversion_report)
+        inversion_summary = _summarize(inversion_report)
+
+    passed = deletion_killed and inversion_killed
+    if passed:
+        evidence = (
+            f"deletion killed by {_summarize(deletion_report)}; "
+            f"inversion killed by {inversion_summary}"
+        )
+    else:
+        failures = []
+        if not deletion_killed:
+            failures.append("deletion mutant survived strict")
+        if not inversion_killed:
+            failures.append("inversion mutant survived strict")
+        evidence = (
+            f"{phrase.strip()} :: "
+            + "; ".join(failures)
+            + " (the requirement's terms are also declared elsewhere, often under SHOULD; "
+              "keep requirement literals out of other sections)"
+        )
+    return RequirementMutation(index, line, phrase, passed, evidence)
+
+
 def verify_validators(path: Path) -> ValidatorMutationReport:
     text = read_text(path)
     base = strict_validate_text(text)
     if base.blocks:
         return ValidatorMutationReport(base_findings=base.blocks)
 
-    results: list[RequirementMutation] = []
-    for index, (line, phrase) in enumerate(_requirement_lines(text), 1):
-        deletion_report = strict_validate_text(_remove_line(text, line))
-        deletion_killed = _killed_by_validator(deletion_report)
-
-        inverted = _invert_requirement(phrase)
-        inversion_killed = True
-        inversion_summary = "not invertible"
-        if inverted is not None:
-            inversion_report = strict_validate_text(_replace_line(text, line, inverted))
-            inversion_killed = _killed_by_validator(inversion_report)
-            inversion_summary = _summarize(inversion_report)
-
-        passed = deletion_killed and inversion_killed
-        if passed:
-            evidence = (
-                f"deletion killed by {_summarize(deletion_report)}; "
-                f"inversion killed by {inversion_summary}"
+    lines = text.splitlines()
+    trailing_newline = text.endswith("\n")
+    req_items = list(enumerate(_requirement_lines(text), 1))
+    if len(req_items) >= 4:
+        workers = min(len(req_items), max(2, os.cpu_count() or 2), 6)
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            results = list(
+                pool.map(
+                    lambda item: _evaluate_requirement_mutation(
+                        lines, trailing_newline, item[0], item[1][0], item[1][1]
+                    ),
+                    req_items,
+                )
             )
-        else:
-            failures = []
-            if not deletion_killed:
-                failures.append("deletion mutant survived strict")
-            if not inversion_killed:
-                failures.append("inversion mutant survived strict")
-            evidence = (f"{phrase.strip()} :: " + "; ".join(failures)
-                        + " (the requirement's terms are also declared elsewhere, often under SHOULD; "
-                          "keep requirement literals out of other sections)")
-        results.append(RequirementMutation(index, line, phrase, passed, evidence))
-
+    else:
+        results = [
+            _evaluate_requirement_mutation(lines, trailing_newline, idx, line, phrase)
+            for idx, (line, phrase) in req_items
+        ]
     return ValidatorMutationReport(results)

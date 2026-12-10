@@ -30,11 +30,11 @@ def test_packet_preserves_complete_unmatched_and_nested_requirements(project):
         "  Given an unauthenticated visitor\n  Then nothing is disclosed\n```\n"
     )
     # Cross the old 2,600-character excerpt limit without exceeding the packet cap.
-    spec.write_text(spec.read_text() + additional + "\nContext: " + "x" * 2100)
-    expected = spec.read_text()
+    spec.write_text(spec.read_text(encoding="utf-8") + additional + "\nContext: " + "x" * 2100, encoding="utf-8")
+    expected = spec.read_text(encoding="utf-8")
     out, meta = build_packet(project, "refunds", task())
-    assert expected in out.read_text()
-    assert meta["tokens_est"] == _est_tokens(out.read_text()) <= TOKEN_BUDGET
+    assert expected in out.read_text(encoding="utf-8")
+    assert meta["tokens_est"] == _est_tokens(out.read_text(encoding="utf-8")) <= TOKEN_BUDGET
 
 
 @pytest.mark.parametrize("oversized", ["spec", "task"])
@@ -72,7 +72,7 @@ def test_task_paths_reject_escape_and_prefix_lookalikes(project, name):
 
 def test_plan_linter_uses_canonical_containment(project):
     plan = project / "plans/refunds.md"
-    plan.write_text(plan.read_text().replace("slices/refunds/intake.py", "slices/refunds_extra/intake.py"))
+    plan.write_text(plan.read_text(encoding="utf-8").replace("slices/refunds/intake.py", "slices/refunds_extra/intake.py"), encoding="utf-8")
     _, errors = lint_plan(plan)
     assert any("E_SLICE_ESCAPE" in error for error in errors)
 
@@ -87,15 +87,15 @@ def test_repository_wide_task_slice_is_rejected(project, scope):
 def test_packet_budget_exact_boundary_preserves_previous_packet(project):
     out, _ = build_packet(project, "refunds", task())
     spec = project / "specs/refunds.md"
-    original = spec.read_text()
-    padding = TOKEN_BUDGET * 4 - len(out.read_text())
+    original = spec.read_text(encoding="utf-8")
+    padding = TOKEN_BUDGET * 4 - len(out.read_text(encoding="utf-8"))
     assert padding > 0
-    spec.write_text(original + "x" * padding)
+    spec.write_text(original + "x" * padding, encoding="utf-8")
     out, meta = build_packet(project, "refunds", task())
-    assert len(out.read_text()) == TOKEN_BUDGET * 4
+    assert len(out.read_text(encoding="utf-8")) == TOKEN_BUDGET * 4
     assert meta["tokens_est"] == TOKEN_BUDGET
     previous = out.read_bytes()
-    spec.write_text(spec.read_text() + "x")
+    spec.write_text(spec.read_text(encoding="utf-8") + "x", encoding="utf-8")
     with pytest.raises(SystemExit, match="E_PACKET_BUDGET"):
         build_packet(project, "refunds", task())
     assert out.read_bytes() == previous

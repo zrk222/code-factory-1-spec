@@ -59,8 +59,8 @@ Architect verdict: PASS
 def project(tmp_path):
     from specline.scaffold import init_project
     init_project(tmp_path)
-    (tmp_path/"specs"/"refunds.md").write_text(GOOD_SPEC)
-    (tmp_path/"plans"/"refunds.md").write_text(GOOD_PLAN)
+    (tmp_path/"specs"/"refunds.md").write_text(GOOD_SPEC, encoding="utf-8")
+    (tmp_path/"plans"/"refunds.md").write_text(GOOD_PLAN, encoding="utf-8")
     return tmp_path
 
 

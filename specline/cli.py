@@ -51,6 +51,13 @@ def _hint(filename: str | None) -> str:
 
 def main(argv=None):
     """Entry point with one error boundary: ordinary mistakes print an E_ code, never a traceback."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
     try:
         return _main(argv)
     except FileNotFoundError as exc:
