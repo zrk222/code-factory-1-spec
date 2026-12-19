@@ -155,6 +155,27 @@ def test_challenge_writes_standard_receipt(tmp_path, capsys):
     assert payload["mutants_killed"] == payload["mutants_total"] == 3
 
 
+def test_challenge_receipt_is_written_atomically(tmp_path, capsys, monkeypatch):
+    import json
+    import specline.gates
+    from specline.cli import main
+    writes = []
+    real_atomic_text = specline.gates.atomic_text
+
+    def spy(path, text, encoding="utf-8"):
+        writes.append(Path(path))
+        return real_atomic_text(path, text, encoding)
+
+    monkeypatch.setattr(specline.gates, "atomic_text", spy)
+    spec_dir = tmp_path / "specs"
+    spec_dir.mkdir()
+    (spec_dir / "validator.md").write_text(VALIDATED)
+    out = tmp_path / "challenge.json"
+    main(["challenge", "validator", "--root", str(tmp_path), "--out", str(out)])
+    assert writes == [out]
+    assert json.loads(out.read_text(encoding="utf-8"))["passed"] is True
+
+
 def test_validator_mutation_flags_hollow_requirement(tmp_path):
     from specline.validator_mutation import verify_validators
 
