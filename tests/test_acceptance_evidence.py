@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -106,9 +107,13 @@ def test_actual_specline_export_and_cf_workflow_cli(evidence_project):
         [sys.executable, "-m", "factoryline.cli", "audit", "workflows", "--root", str(root), "--contract", contract, "--observations", observations, "--json"],
         [sys.executable, "-m", "specline.cli", "evidence", "refunds", "--root", str(root)],
     ]
+    # cwd is the temp project, so pin the checkout first on the child's path; otherwise an installed
+    # (possibly older) specline answers and the test silently exercises the wrong code.
+    checkout = str(Path(__file__).resolve().parents[1])
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, [checkout, os.environ.get("PYTHONPATH")]))}
     values = []
     for command in commands:
-        result = subprocess.run(command, cwd=root, capture_output=True, text=True, timeout=20)
+        result = subprocess.run(command, cwd=root, env=env, capture_output=True, text=True, timeout=20)
         assert result.returncode == 0, result.stderr[-1000:]
         values.append(json.loads(result.stdout))
     assert values[0] == catalogue(root, "refunds")

@@ -226,9 +226,9 @@ def _main(argv=None):
             "mutants_killed": attr["n_passed"],
             "attribution": attr,
         }
+        from . import gates  # module lookup keeps the receipt writer swappable in tests
         out = Path(a.out) if a.out else root / ".specline" / a.feature / "challenge.json"
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
+        gates.atomic_text(out, json.dumps(payload, indent=2, sort_keys=True))
         print(json.dumps(payload | {"receipt_path": str(out)}, indent=2))
         if not payload["passed"]:
             raise SystemExit(1)
